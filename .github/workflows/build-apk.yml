@@ -11,6 +11,8 @@ permissions:
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
+    outputs:
+      apk-sha256: ${{ steps.verify.outputs.sha256 }}
 
     steps:
       - name: Checkout repository
@@ -52,18 +54,23 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Zipalign and sign APK (v1+v2+v3 clean)
+      - name: Zipalign, sign and fully verify APK
+        id: verify
         run: |
           set -euo pipefail
-          APK_IN=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          APK_IN=app/build/outputs/apk/debug/app-debug.apk
+          APK_OUT=app/build/outputs/apk/debug/Raphael-AI-debug.apk
+          WORKDIR=$(mktemp -d)
+          export APK_IN APK_OUT WORKDIR
+
           echo "Built APK: $APK_IN"
           ls -lh "$APK_IN"
 
           ZIPALIGN="$BUILD_TOOLS/zipalign"
           APKSIGNER="$BUILD_TOOLS/apksigner"
-          WORKDIR=$(mktemp -d)
+          AAPT="$BUILD_TOOLS/aapt"
 
-          # 1) Strip existing signature/meta-inf signing files for a clean re-sign
+          # 1) Strip previous signature files, preserve everything else (no feature changes).
           python3 - <<'PY'
           import zipfile, os
           src = os.environ['APK_IN']
@@ -72,13 +79,14 @@ jobs:
               for item in zin.infolist():
                   name = item.filename
                   upper = name.upper()
-                  if upper.startswith('META-INF/'):
-                      # keep version/service metadata, drop signatures
-                      if upper.endswith('.SF') or upper.endswith('.RSA') or upper.endswith('.DSA') or upper.endswith('.EC') or upper == 'META-INF/MANIFEST.MF':
-                          print('strip', name)
-                          continue
+                  if upper.startswith('META-INF/') and (
+                      upper.endswith('.SF') or upper.endswith('.RSA')
+                      or upper.endswith('.DSA') or upper.endswith('.EC')
+                      or upper == 'META-INF/MANIFEST.MF'
+                  ):
+                      print('strip', name)
+                      continue
                   data = zin.read(name)
-                  # reset create system to be deterministic/safe
                   zi = zipfile.ZipInfo(name)
                   zi.date_time = item.date_time
                   zi.compress_type = item.compress_type
@@ -89,10 +97,10 @@ jobs:
           print('written', dst)
           PY
 
-          # 2) Zipalign
+          # 2) Zipalign BEFORE signing (required).
           "$ZIPALIGN" -f -p 4 "$WORKDIR/app-unsigned.apk" "$WORKDIR/app-aligned.apk"
 
-          # 3) Sign with v1+v2+v3
+          # 3) Sign with all three schemes for maximum installer compatibility.
           "$APKSIGNER" sign \
             --ks debug.keystore \
             --ks-key-alias androiddebugkey \
@@ -101,18 +109,57 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out app/build/outputs/apk/debug/Raphael-AI-debug.apk \
+            --out "$APK_OUT" \
             "$WORKDIR/app-aligned.apk"
 
-          echo "=== apksigner verify ==="
-          "$APKSIGNER" verify -v --print-certs app/build/outputs/apk/debug/Raphael-AI-debug.apk
+          echo "=== JAR signature entries ==="
+          unzip -l "$APK_OUT" | grep -E 'META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))'
+
+          # Explicitly lower min SDK for verification so v1 (JAR) is checked too;
+          # apksigner skips v1 verification when minSdkVersion >= 24.
+          echo "=== apksigner verify (all schemes, min SDK 18) ==="
+          "$APKSIGNER" verify -v --print-certs --min-sdk-version 18 "$APK_OUT" | tee "$WORKDIR/verify-all.txt"
+          grep -q 'Verified using v1 scheme (JAR signing): true' "$WORKDIR/verify-all.txt"
+          grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$WORKDIR/verify-all.txt"
+          grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' "$WORKDIR/verify-all.txt"
+
+          echo "=== apksigner verify (manifest min SDK 24) ==="
+          "$APKSIGNER" verify -v --print-certs "$APK_OUT"
+
+          echo "=== zipalign check ==="
+          "$ZIPALIGN" -c -p 4 "$APK_OUT"
+
+          echo "=== APK metadata ==="
+          "$AAPT" dump badging "$APK_OUT" | head -n 3
+          "$AAPT" dump badging "$APK_OUT" | grep -q "package: name='com.aistudio.raphaelai.kvrtxm'"
+          "$AAPT" dump badging "$APK_OUT" | grep -q "sdkVersion:'24'"
+          "$AAPT" dump badging "$APK_OUT" | grep -q "targetSdkVersion:'35'"
+
+          echo "=== APK content integrity ==="
+          python3 - <<'PY'
+          import os, zipfile
+          before = set(zipfile.ZipFile(os.environ['APK_IN']).namelist())
+          after = set(zipfile.ZipFile(os.environ['APK_OUT']).namelist())
+          required = {'AndroidManifest.xml', 'classes.dex', 'resources.arsc',
+                      'META-INF/MANIFEST.MF', 'res/font/cinzel.ttf',
+                      'res/font/space_grotesk.ttf', 'res/font/jetbrains_mono.ttf'}
+          missing = sorted(required - after)
+          assert not missing, f'missing required entries: {missing}'
+          jar_sig = sorted(n for n in after if n.startswith('META-INF/')
+                           and n.upper().endswith(('.SF', '.RSA', '.DSA', '.EC')))
+          assert jar_sig, 'no v1 JAR signature files found'
+          lost = sorted(n for n in before - after if not n.upper().startswith('META-INF/'))
+          assert not lost, f'unexpected entries lost during re-sign: {lost}'
+          print(f'entries before/after: {len(before)} / {len(after)}; v1 files: {jar_sig}')
+          PY
+
+          SHA=$(sha256sum "$APK_OUT" | cut -d' ' -f1)
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "APK_SHA256=$SHA" >> "$GITHUB_ENV"
           echo "=== sha256 ==="
-          sha256sum app/build/outputs/apk/debug/Raphael-AI-debug.apk
+          sha256sum "$APK_OUT"
           echo "=== size ==="
-          ls -lh app/build/outputs/apk/debug/Raphael-AI-debug.apk
-        env:
-          APK_IN: app/build/outputs/apk/debug/app-debug.apk
-          WORKDIR: ${{ runner.temp }}
+          ls -lh "$APK_OUT"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -121,25 +168,101 @@ jobs:
           path: app/build/outputs/apk/debug/Raphael-AI-debug.apk
           if-no-files-found: error
 
+  smoke-test-android12:
+    name: Install & launch on Android 12 emulator
+    needs: build-debug-apk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Raphael-AI-debug-apk
+          path: apk
+
+      - name: Enable KVM acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install and launch Raphael AI on API 31
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          target: google_apis
+          arch: x86_64
+          profile: pixel_3a
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            set -e
+            adb wait-for-device
+            adb shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
+            adb shell input keyevent 82
+            echo "=== installing APK ==="
+            adb install -r apk/Raphael-AI-debug.apk
+            adb shell am force-stop com.aistudio.raphaelai.kvrtxm
+            adb logcat -c
+            echo "=== launching launcher activity ==="
+            adb shell monkey -p com.aistudio.raphaelai.kvrtxm -c android.intent.category.LAUNCHER 1
+            sleep 12
+            adb logcat -d -v threadtime > logcat.txt
+            PID=$(adb shell pidof com.aistudio.raphaelai.kvrtxm | tr -d '\r\n')
+            echo "App PID after launch: $PID"
+            if [ -z "$PID" ]; then
+              echo "ERROR: app process is not running after launch"
+              grep -n -A25 -B5 'FATAL EXCEPTION' logcat.txt || true
+              exit 1
+            fi
+            if grep -q 'FATAL EXCEPTION' logcat.txt; then
+              echo "ERROR: fatal exception detected after launch"
+              grep -n -A25 -B5 'FATAL EXCEPTION' logcat.txt || true
+              exit 1
+            fi
+            echo "SMOKE TEST PASSED: install + launch OK on Android 12"
+
+      - name: Upload launch logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android12-launch-logcat
+          path: logcat.txt
+          if-no-files-found: ignore
+
+  release-apk:
+    name: Publish verified APK
+    needs: [ build-debug-apk, smoke-test-android12 ]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download verified APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Raphael-AI-debug-apk
+          path: dist
+
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
           name: Raphael AI (Debug APK)
           body: |
-            Debug APK for **Raphael AI — Lord of Wisdom**.
+            ## Raphael AI — Lord of Wisdom (verified debug APK)
 
             - Package: `com.aistudio.raphaelai.kvrtxm`
-            - Min SDK: 24 (Android 7.0+)
-            - Target SDK: 35
-            - ABI: universal
-            - Signed: apksigner v1 + v2 + v3 (debug key), zipaligned
-            - Build type: Debug
+            - Min SDK: 24 (Android 7.0+) · Target SDK: 35 · Universal ABI
+            - Signed with v1 + v2 + v3 schemes, zipaligned
+            - SHA-256: `${{ needs.build-debug-apk.outputs.apk-sha256 }}`
 
-            **Install notes (Realme / Android 12):**
-            1. Uninstall any previous Raphael AI build first (signature may differ).
-            2. Download `Raphael-AI-debug.apk` completely (size ~19 MB).
-            3. Enable "Install unknown apps" for your browser/file manager and install.
-          files: app/build/outputs/apk/debug/Raphael-AI-debug.apk
+            **Verified in CI:** `apksigner verify` passes for v1/v2/v3, `zipalign -c` passes,
+            and the APK installs + launches on an Android 12 (API 31) emulator without a fatal exception.
+
+            **Install on Realme 7 / Android 12:**
+            1. **Uninstall any older Raphael AI build first** — an existing app with the same package name
+               but a different signing key causes "App not installed as package appears to be invalid".
+            2. Download `Raphael-AI-debug.apk` completely (about 19 MB), do not use a partial/corrupt copy.
+            3. Allow "Install unknown apps" for your browser or file manager, then install.
+          files: dist/Raphael-AI-debug.apk
           make_latest: true
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
