@@ -52,7 +52,7 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Verify and re-sign APK (v1+v2+v3)
+      - name: Zipalign and sign APK (v1+v2+v3)
         run: |
           set -euo pipefail
           APK_IN=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
@@ -61,34 +61,11 @@ jobs:
 
           ZIPALIGN="$BUILD_TOOLS/zipalign"
           APKSIGNER="$BUILD_TOOLS/apksigner"
-          WORKDIR=$(mktemp -d)
-          cp "$APK_IN" "$WORKDIR/app.apk"
 
-          # Remove any existing signature files so we can produce a clean v1+v2+v3 signature.
-          # Keep non-signature META-INF entries (e.g. version files, services).
-          python3 - <<'PY'
-          import zipfile, os
-          src = os.path.join(os.environ['WORKDIR'], 'app.apk')
-          dst = os.path.join(os.environ['WORKDIR'], 'app-unsigned.apk')
-          zin = zipfile.ZipFile(src, 'r')
-          zout = zipfile.ZipFile(dst, 'w')
-          for item in zin.infolist():
-              name = item.filename
-              upper = name.upper()
-              # drop signature block files and manifest signature files
-              if upper.startswith('META-INF/') and (upper.endswith('.SF') or upper.endswith('.RSA') or upper.endswith('.DSA') or upper.endswith('.EC') or upper == 'META-INF/MANIFEST.MF'):
-                  print('strip', name)
-                  continue
-              data = zin.read(name)
-              # preserve compression
-              zout.writestr(item, data)
-          zout.close()
-          zin.close()
-          print('written', dst)
-          PY
+          # Zipalign first (required before apksigner for v1)
+          "$ZIPALIGN" -f -p 4 "$APK_IN" app/build/outputs/apk/debug/app-aligned.apk
 
-          "$ZIPALIGN" -f -p 4 "$WORKDIR/app-unsigned.apk" "$WORKDIR/app-aligned.apk"
-
+          # Sign with all schemes for max compatibility (Android 7+ / v1 helps some installers)
           "$APKSIGNER" sign \
             --ks debug.keystore \
             --ks-key-alias androiddebugkey \
@@ -97,16 +74,16 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
+            --min-sdk-version 24 \
             --out app/build/outputs/apk/debug/Raphael-AI-debug.apk \
-            "$WORKDIR/app-aligned.apk"
+            app/build/outputs/apk/debug/app-aligned.apk
 
           echo "=== apksigner verify ==="
-          "$APKSIGNER" verify --verbose --print-certs app/build/outputs/apk/debug/Raphael-AI-debug.apk
+          "$APKSIGNER" verify --verbose --print-certs --min-sdk-version 24 app/build/outputs/apk/debug/Raphael-AI-debug.apk
           echo "=== sha256 ==="
           sha256sum app/build/outputs/apk/debug/Raphael-AI-debug.apk
+          echo "=== size ==="
           ls -lh app/build/outputs/apk/debug/Raphael-AI-debug.apk
-        env:
-          WORKDIR: /tmp/apkwork
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -126,11 +103,14 @@ jobs:
             - Package: `com.aistudio.raphaelai.kvrtxm`
             - Min SDK: 24 (Android 7.0+)
             - Target SDK: 35
-            - ABI: universal
-            - Signed: v1 + v2 + v3 (debug key, zipaligned)
-            - Build type: Debug (install unknown apps may be required)
+            - ABI: universal (arm64-v8a/armeabi-v7a/x86/x86_64)
+            - Signed: apksigner v1+v2+v3 (debug key), zipaligned
+            - Build type: Debug
 
-            Download `Raphael-AI-debug.apk` below.
+            **Install notes (Realme/Android 12):**
+            - Download the APK completely (check file size ~19 MB) before installing.
+            - Enable "Install unknown apps" for your browser/file manager.
+            - If updating over a previous build, uninstall the old one first (signature may differ).
           files: app/build/outputs/apk/debug/Raphael-AI-debug.apk
           make_latest: true
           fail_on_unmatched_files: false
