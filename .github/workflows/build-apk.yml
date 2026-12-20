@@ -52,7 +52,7 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Zipalign and sign APK (v1+v2+v3)
+      - name: Zipalign and sign APK (v1+v2+v3 clean)
         run: |
           set -euo pipefail
           APK_IN=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
@@ -61,11 +61,38 @@ jobs:
 
           ZIPALIGN="$BUILD_TOOLS/zipalign"
           APKSIGNER="$BUILD_TOOLS/apksigner"
+          WORKDIR=$(mktemp -d)
 
-          # Zipalign first (required before apksigner for v1)
-          "$ZIPALIGN" -f -p 4 "$APK_IN" app/build/outputs/apk/debug/app-aligned.apk
+          # 1) Strip existing signature/meta-inf signing files for a clean re-sign
+          python3 - <<'PY'
+          import zipfile, os
+          src = os.environ['APK_IN']
+          dst = os.path.join(os.environ['WORKDIR'], 'app-unsigned.apk')
+          with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
+              for item in zin.infolist():
+                  name = item.filename
+                  upper = name.upper()
+                  if upper.startswith('META-INF/'):
+                      # keep version/service metadata, drop signatures
+                      if upper.endswith('.SF') or upper.endswith('.RSA') or upper.endswith('.DSA') or upper.endswith('.EC') or upper == 'META-INF/MANIFEST.MF':
+                          print('strip', name)
+                          continue
+                  data = zin.read(name)
+                  # reset create system to be deterministic/safe
+                  zi = zipfile.ZipInfo(name)
+                  zi.date_time = item.date_time
+                  zi.compress_type = item.compress_type
+                  zi.external_attr = item.external_attr
+                  if item.flag_bits & 0x08:
+                      zi.flag_bits |= 0x08
+                  zout.writestr(zi, data)
+          print('written', dst)
+          PY
 
-          # Sign with all schemes for max compatibility (Android 7+ / v1 helps some installers)
+          # 2) Zipalign
+          "$ZIPALIGN" -f -p 4 "$WORKDIR/app-unsigned.apk" "$WORKDIR/app-aligned.apk"
+
+          # 3) Sign with v1+v2+v3
           "$APKSIGNER" sign \
             --ks debug.keystore \
             --ks-key-alias androiddebugkey \
@@ -74,16 +101,18 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --min-sdk-version 24 \
             --out app/build/outputs/apk/debug/Raphael-AI-debug.apk \
-            app/build/outputs/apk/debug/app-aligned.apk
+            "$WORKDIR/app-aligned.apk"
 
           echo "=== apksigner verify ==="
-          "$APKSIGNER" verify --verbose --print-certs --min-sdk-version 24 app/build/outputs/apk/debug/Raphael-AI-debug.apk
+          "$APKSIGNER" verify -v --print-certs app/build/outputs/apk/debug/Raphael-AI-debug.apk
           echo "=== sha256 ==="
           sha256sum app/build/outputs/apk/debug/Raphael-AI-debug.apk
           echo "=== size ==="
           ls -lh app/build/outputs/apk/debug/Raphael-AI-debug.apk
+        env:
+          APK_IN: app/build/outputs/apk/debug/app-debug.apk
+          WORKDIR: ${{ runner.temp }}
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -103,14 +132,14 @@ jobs:
             - Package: `com.aistudio.raphaelai.kvrtxm`
             - Min SDK: 24 (Android 7.0+)
             - Target SDK: 35
-            - ABI: universal (arm64-v8a/armeabi-v7a/x86/x86_64)
-            - Signed: apksigner v1+v2+v3 (debug key), zipaligned
+            - ABI: universal
+            - Signed: apksigner v1 + v2 + v3 (debug key), zipaligned
             - Build type: Debug
 
-            **Install notes (Realme/Android 12):**
-            - Download the APK completely (check file size ~19 MB) before installing.
-            - Enable "Install unknown apps" for your browser/file manager.
-            - If updating over a previous build, uninstall the old one first (signature may differ).
+            **Install notes (Realme / Android 12):**
+            1. Uninstall any previous Raphael AI build first (signature may differ).
+            2. Download `Raphael-AI-debug.apk` completely (size ~19 MB).
+            3. Enable "Install unknown apps" for your browser/file manager and install.
           files: app/build/outputs/apk/debug/Raphael-AI-debug.apk
           make_latest: true
           fail_on_unmatched_files: false
