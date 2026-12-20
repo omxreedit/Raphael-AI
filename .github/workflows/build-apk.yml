@@ -30,7 +30,6 @@ jobs:
       - name: Install Android SDK components
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n 1)
@@ -38,8 +37,9 @@ jobs:
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/35.0.0" >> $GITHUB_ENV
 
-      - name: Create debug keystore
+      - name: Create signing keystore
         run: |
           keytool -genkeypair -v \
             -keystore debug.keystore \
@@ -52,11 +52,42 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 
+      - name: Verify and re-sign APK (v1+v2+v3)
+        run: |
+          set -e
+          APK_IN=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          echo "Built APK: $APK_IN"
+          ls -lh "$APK_IN"
+
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+
+          # zipalign (idempotent/safe for already-aligned)
+          "$ZIPALIGN" -f -p 4 "$APK_IN" app/build/outputs/apk/debug/app-aligned.apk
+
+          # Explicitly sign with v1+v2+v3 for maximum device compatibility
+          "$APKSIGNER" sign \
+            --ks debug.keystore \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out app/build/outputs/apk/debug/Raphael-AI-debug.apk \
+            app/build/outputs/apk/debug/app-aligned.apk
+
+          echo "=== apksigner verify ==="
+          "$APKSIGNER" verify --verbose --print-certs app/build/outputs/apk/debug/Raphael-AI-debug.apk
+          echo "=== sha256 ==="
+          sha256sum app/build/outputs/apk/debug/Raphael-AI-debug.apk
+          ls -lh app/build/outputs/apk/debug/Raphael-AI-debug.apk
+
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Raphael-AI-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/Raphael-AI-debug.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
@@ -70,9 +101,11 @@ jobs:
             - Package: `com.aistudio.raphaelai.kvrtxm`
             - Min SDK: 24 (Android 7.0+)
             - Target SDK: 35
+            - ABI: universal
+            - Signed: v1 + v2 + v3 (debug key)
             - Build type: Debug (install unknown apps may be required)
 
-            Download `app-debug.apk` below.
-          files: app/build/outputs/apk/debug/*.apk
+            Download `Raphael-AI-debug.apk` below.
+          files: app/build/outputs/apk/debug/Raphael-AI-debug.apk
           make_latest: true
           fail_on_unmatched_files: false
