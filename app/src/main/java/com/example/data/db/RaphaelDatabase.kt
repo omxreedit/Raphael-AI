@@ -32,7 +32,7 @@ abstract class RaphaelDatabase : RoomDatabase() {
                     context.applicationContext,
                     RaphaelDatabase::class.java,
                     "raphael_core.db",
-                ).fallbackToDestructiveMigration(dropAllTables = true).build().also { instance = it }
+                ).fallbackToDestructiveMigration().build().also { instance = it }
             }
     }
 }
