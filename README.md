@@ -81,6 +81,26 @@ app/build/outputs/apk/debug/app-debug.apk
 
 > Note: the produced APK is **debug-signed** (for testing). For Play distribution, generate your own release keystore and configure signing.
 
+## Download & install the verified APK
+
+Get the only supported build from [Releases → latest-apk](https://github.com/omxreedit/Raphael-AI/releases/tag/latest-apk), asset **`Raphael-AI-debug.apk`** (about 17–19 MB).
+
+Before publishing, CI verifies that the APK:
+- passes `apksigner verify` with **v1 (JAR), v2 and v3** schemes,
+- passes `zipalign -c -p 4`,
+- contains all original entries (`classes.dex`, `resources.arsc`, fonts, …),
+- **installs and launches on an Android 12 (API 31) emulator** with no fatal exception.
+
+### "App not installed as package appears to be invalid"
+
+This usually means one of the following:
+
+1. **An older build with the same package is already installed.** Android refuses to update when the signing certificate differs. **Uninstall Raphael AI first**, then install the new APK.
+2. **A partial/corrupt download.** Re-download the complete file and compare its size with the release asset. A half-downloaded APK cannot be parsed by the installer.
+3. **A stale/renamed APK** (for example an old `app-debug.apk` copied from a previous build). Only use `Raphael-AI-debug.apk` from the `latest-apk` release.
+
+On Realme/ColorOS, also allow **Install unknown apps** for the browser or file manager you use to open the APK.
+
 ## Permissions
 - `INTERNET`, `ACCESS_NETWORK_STATE` — AI endpoint / web research
 - `RECORD_AUDIO` — voice input (microphone feature is optional)

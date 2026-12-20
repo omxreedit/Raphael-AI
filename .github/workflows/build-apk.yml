@@ -138,8 +138,10 @@ jobs:
           echo "=== APK content integrity ==="
           python3 - <<'PY'
           import os, zipfile
-          before = set(zipfile.ZipFile(os.environ['APK_IN']).namelist())
-          after = set(zipfile.ZipFile(os.environ['APK_OUT']).namelist())
+          zin = zipfile.ZipFile(os.environ['APK_IN'])
+          zout = zipfile.ZipFile(os.environ['APK_OUT'])
+          before = set(zin.namelist())
+          after = set(zout.namelist())
           required = {'AndroidManifest.xml', 'classes.dex', 'resources.arsc',
                       'META-INF/MANIFEST.MF', 'res/font/cinzel.ttf',
                       'res/font/space_grotesk.ttf', 'res/font/jetbrains_mono.ttf'}
@@ -150,7 +152,11 @@ jobs:
           assert jar_sig, 'no v1 JAR signature files found'
           lost = sorted(n for n in before - after if not n.upper().startswith('META-INF/'))
           assert not lost, f'unexpected entries lost during re-sign: {lost}'
-          print(f'entries before/after: {len(before)} / {len(after)}; v1 files: {jar_sig}')
+          dex = b''.join(zout.read(n) for n in sorted(after) if n.endswith('.dex'))
+          for cls in (b'Lcom/example/MainActivity;', b'Lcom/example/ui/RaphaelApp;',
+                      b'Lcom/example/ui/RaphaelViewModel;'):
+              assert cls in dex, f'missing compiled app class: {cls.decode()}'
+          print(f'entries before/after: {len(before)} / {len(after)}; v1 files: {jar_sig}; app classes present')
           PY
 
           SHA=$(sha256sum "$APK_OUT" | cut -d' ' -f1)
@@ -187,6 +193,38 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
+      - name: Create smoke test script
+        run: |
+          cat > smoke.sh << 'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          adb wait-for-device
+          adb shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
+          adb shell input keyevent 82
+          echo "=== installing APK ==="
+          adb install -r apk/Raphael-AI-debug.apk
+          adb shell am force-stop com.aistudio.raphaelai.kvrtxm
+          adb logcat -c
+          echo "=== launching launcher activity ==="
+          adb shell monkey -p com.aistudio.raphaelai.kvrtxm -c android.intent.category.LAUNCHER 1
+          sleep 12
+          adb logcat -d -v threadtime > logcat.txt
+          PID=$(adb shell pidof com.aistudio.raphaelai.kvrtxm 2>/dev/null | tr -d '\r\n' || true)
+          echo "App PID after launch: $PID"
+          if [ -z "$PID" ]; then
+            echo "ERROR: app process is not running after launch"
+            grep -n -A25 -B5 'FATAL EXCEPTION' logcat.txt || true
+            exit 1
+          fi
+          if grep -q 'FATAL EXCEPTION' logcat.txt; then
+            echo "ERROR: fatal exception detected after launch"
+            grep -n -A25 -B5 'FATAL EXCEPTION' logcat.txt || true
+            exit 1
+          fi
+          echo "SMOKE TEST PASSED: install + launch OK on Android 12"
+          SH
+          chmod +x smoke.sh
+
       - name: Install and launch Raphael AI on API 31
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -195,32 +233,7 @@ jobs:
           arch: x86_64
           profile: pixel_3a
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            set -e
-            adb wait-for-device
-            adb shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
-            adb shell input keyevent 82
-            echo "=== installing APK ==="
-            adb install -r apk/Raphael-AI-debug.apk
-            adb shell am force-stop com.aistudio.raphaelai.kvrtxm
-            adb logcat -c
-            echo "=== launching launcher activity ==="
-            adb shell monkey -p com.aistudio.raphaelai.kvrtxm -c android.intent.category.LAUNCHER 1
-            sleep 12
-            adb logcat -d -v threadtime > logcat.txt
-            PID=$(adb shell pidof com.aistudio.raphaelai.kvrtxm | tr -d '\r\n')
-            echo "App PID after launch: $PID"
-            if [ -z "$PID" ]; then
-              echo "ERROR: app process is not running after launch"
-              grep -n -A25 -B5 'FATAL EXCEPTION' logcat.txt || true
-              exit 1
-            fi
-            if grep -q 'FATAL EXCEPTION' logcat.txt; then
-              echo "ERROR: fatal exception detected after launch"
-              grep -n -A25 -B5 'FATAL EXCEPTION' logcat.txt || true
-              exit 1
-            fi
-            echo "SMOKE TEST PASSED: install + launch OK on Android 12"
+          script: bash smoke.sh
 
       - name: Upload launch logcat
         if: always()
