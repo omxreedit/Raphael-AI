@@ -22,17 +22,22 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK components
-        run: |
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
+
+      - name: Install Android SDK components
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n 1)
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Create debug keystore
         run: |
@@ -45,7 +50,7 @@ jobs:
             -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        run: gradle :app:assembleDebug --stacktrace --no-daemon
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -61,7 +66,13 @@ jobs:
           name: Raphael AI (Debug APK)
           body: |
             Debug APK for **Raphael AI — Lord of Wisdom**.
-            Download the APK below and install on Android (enable "Install unknown apps" if needed).
+
+            - Package: `com.aistudio.raphaelai.kvrtxm`
+            - Min SDK: 24 (Android 7.0+)
+            - Target SDK: 35
+            - Build type: Debug (install unknown apps may be required)
+
+            Download `app-debug.apk` below.
           files: app/build/outputs/apk/debug/*.apk
           make_latest: true
           fail_on_unmatched_files: false
