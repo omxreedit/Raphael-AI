@@ -153,7 +153,8 @@ jobs:
           lost = sorted(n for n in before - after if not n.upper().startswith('META-INF/'))
           assert not lost, f'unexpected entries lost during re-sign: {lost}'
           dex = b''.join(zout.read(n) for n in sorted(after) if n.endswith('.dex'))
-          for cls in (b'Lcom/example/MainActivity;', b'Lcom/example/ui/RaphaelApp;',
+          # RaphaelApp is a top-level composable function, so Kotlin emits RaphaelAppKt.
+          for cls in (b'Lcom/example/MainActivity;', b'Lcom/example/ui/RaphaelAppKt;',
                       b'Lcom/example/ui/RaphaelViewModel;'):
               assert cls in dex, f'missing compiled app class: {cls.decode()}'
           print(f'entries before/after: {len(before)} / {len(after)}; v1 files: {jar_sig}; app classes present')
