@@ -1,0 +1,6 @@
+{
+  "name": "Raphael AI",
+  "description": "Golden geometric system AI assistant with multi-model routing, voice I/O, memory vault, task planning, file analysis, and offline mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

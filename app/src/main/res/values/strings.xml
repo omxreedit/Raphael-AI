@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Raphael AI</string>
+    <string name="raphael_title">RAPHAEL</string>
+    <string name="raphael_epithet">LORD OF WISDOM</string>
+    <string name="raphael_greeting">Yes, Master. How may I assist you?</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_skills">Skills</string>
+    <string name="nav_memory">Memory</string>
+    <string name="nav_tools">Tools</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_settings">Settings</string>
+    <string name="command_hint">Speak or transmit command to Raphael…</string>
+    <string name="cd_send_command">Send command</string>
+    <string name="cd_microphone">Voice input</string>
+    <string name="cd_stop_voice">Stop speech output</string>
+    <string name="cd_raphael_core">Raphael golden geometric core</string>
+    <string name="cd_toggle_sidebar">Toggle navigation sidebar</string>
+    <string name="cd_toggle_right_panel">Toggle telemetry panel</string>
+    <string name="firebase_declined_notice">Built-in Gemini requires enabling Firebase AI Logic. Configure a custom API endpoint in Settings or use Offline Local Engine.</string>
+</resources>
